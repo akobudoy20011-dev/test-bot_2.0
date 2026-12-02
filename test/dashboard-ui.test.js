@@ -19,6 +19,19 @@ test("ECLIPSE dashboard navigation points to real panels and inline script parse
   assert.match(html,/ECLIPSE Test Bot/);
 });
 
+test("owner License Control supports persistent pre-registration and one-time activation codes",()=>{
+  const html=fs.readFileSync(path.join(__dirname,"..","dashboard.html"),"utf8");
+  for(const id of ["workspace-licenses","licensePanel","licenseCreateForm","licenseApp","licenseLabel","licenseRepository","licenseInstallationId","createLicenseInstallation","licenseActivationResult","licenseCreatedId","licenseCreatedCode","licenseInstallations","refreshLicenseInstallations"]) {
+    assert.ok(html.includes('id="'+id+'"'),"License Control element exists: "+id);
+  }
+  assert.match(html,/data-workspace-link="licenses"/);
+  assert.match(html,/ECLIPSE_INSTALLATION_ID/);
+  assert.match(html,/ECLIPSE_ACTIVATION_CODE/);
+  assert.match(html,/loadLicenseInstallations/);
+  assert.match(html,/\/api\/dashboard\/security\/installations/);
+  assert.match(html,/Copy both credentials before leaving this page/);
+});
+
 test("dashboard management key is available globally rather than hidden inside Raid Mode",()=>{
   const html=fs.readFileSync(path.join(__dirname,"..","dashboard.html"),"utf8");
   const access=html.indexOf('class="dashboard-access"');
