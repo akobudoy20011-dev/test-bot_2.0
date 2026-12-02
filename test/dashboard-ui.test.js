@@ -30,6 +30,7 @@ test("owner License Control supports persistent pre-registration and one-time ac
   assert.match(html,/loadLicenseInstallations/);
   assert.match(html,/\/api\/dashboard\/security\/installations/);
   assert.match(html,/Copy both credentials before leaving this page/);
+  assert.match(html,/loadCountdownReceiptSettings\(\),loadLicenseInstallations\(\)/,"owner unlock refreshes the license registry");
 });
 
 test("dashboard management key is available globally rather than hidden inside Raid Mode",()=>{
