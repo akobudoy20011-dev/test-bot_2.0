@@ -398,23 +398,31 @@ function createLicenseGuard(options = {}) {
       const label = String(input.label || "").trim().slice(0, 100);
       const repository = String(input.repository || "").trim().slice(0, 200);
       const registry = await store.readRegistry();
-      if (registry.installations[id]) throw new Error("This installation ID is already registered.");
+      const existing = registry.installations[id];
+      if (existing && existing.status !== "pending") {
+        throw new Error("This installation is already " + existing.status + ". Revoke it before attempting a new registration.");
+      }
+      if (existing && existing.app && existing.app !== app) {
+        throw new Error("This installation ID is already registered to a different application.");
+      }
       const activationCode = crypto.randomBytes(18).toString("base64url");
+      const timestamp = new Date(now()).toISOString();
       const entry = {
+        ...(existing || {}),
         installation_id: id,
         app,
-        repository: repository || (app === "mess-bot" ? "akobudoy20011-dev/mess-bot" : UPSTREAM_REPOSITORY),
-        reported_fork: repository,
-        label,
+        repository: repository || existing && existing.repository || (app === "mess-bot" ? "akobudoy20011-dev/mess-bot" : UPSTREAM_REPOSITORY),
+        reported_fork: repository || existing && existing.reported_fork || "",
+        label: label || existing && existing.label || "",
         status: "pending",
         activation_code_hash: crypto.createHash("sha256").update(activationCode).digest("hex"),
         activation_code_expires_at: new Date(now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-        first_seen_at: new Date(now()).toISOString(),
-        last_seen_at: new Date(now()).toISOString(),
-        registered_by_owner_at: new Date(now()).toISOString()
+        first_seen_at: existing && existing.first_seen_at || timestamp,
+        last_seen_at: existing && existing.last_seen_at || timestamp,
+        registered_by_owner_at: timestamp
       };
       registry.installations[id] = entry;
-      record(registry, "installation-pre-registered", { installation_id: id, app, label, repository: entry.repository });
+      record(registry, existing ? "installation-activation-code-reissued" : "installation-pre-registered", { installation_id: id, app, label: entry.label, repository: entry.repository });
       await store.writeRegistry(registry);
       const { activation_code_hash, ...publicEntry } = entry;
       return { installation: { ...publicEntry, activation_code_pending: true }, activation_code: activationCode };
