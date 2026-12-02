@@ -113,6 +113,70 @@ test("owner service approves itself and requires explicit approval for new insta
 });
 
 
+test("owner can pre-register an installation and activate it with a one-time code stored only as a hash", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "eclipse-license-pre-register-"));
+  const pair = crypto.generateKeyPairSync("ed25519");
+  const privateKey = pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const publicKey = pair.publicKey.export({ type: "spki", format: "pem" }).toString();
+  try {
+    await withEnvironment({
+      ECLIPSE_SECURITY_DATA_DIR: path.join(root, "owner"),
+      ECLIPSE_LICENSE_ALLOW_FILE_STORE: "true",
+      ECLIPSE_LICENSE_SERVER_MODE: "true",
+      ECLIPSE_LICENSE_PRIVATE_KEY: privateKey,
+      ECLIPSE_LICENSE_PUBLIC_KEY: publicKey,
+      ECLIPSE_DASHBOARD_API_KEY: "pre-register-test-key",
+      ECLIPSE_LICENSE_SERVER_URL: null
+    }, async () => {
+      const owner = createLicenseGuard();
+      try {
+        assert.equal(await owner.initialize(), true);
+        const created = await owner.createInstallation({
+          app: "mess-bot",
+          label: "Production main bot",
+          repository: "akobudoy20011-dev/mess-bot"
+        });
+        assert.match(created.installation.installation_id, /^[a-f0-9-]{36}$/i);
+        assert.equal(created.installation.status, "pending");
+        assert.equal(typeof created.activation_code, "string");
+        assert.ok(created.activation_code.length >= 20);
+        assert.equal(Object.hasOwn(created.installation, "activation_code_hash"), false);
+
+        const pending = await owner.verifyIncomingInstallation({
+          app: "mess-bot",
+          installation_id: created.installation.installation_id,
+          activation_code: "incorrect-code"
+        });
+        assert.equal(pending.status, "pending");
+
+        const activated = await owner.verifyIncomingInstallation({
+          app: "mess-bot",
+          installation_id: created.installation.installation_id,
+          activation_code: created.activation_code
+        });
+        assert.equal(activated.status, "approved");
+        assert.ok(activated.token);
+
+        const repeated = await owner.verifyIncomingInstallation({
+          app: "mess-bot",
+          installation_id: created.installation.installation_id,
+          activation_code: created.activation_code
+        });
+        assert.equal(repeated.status, "approved", "approved installation remains valid after the one-time code is consumed");
+
+        const listed = (await owner.listInstallations()).find(item => item.installation_id === created.installation.installation_id);
+        assert.equal(listed.status, "approved");
+        assert.equal(listed.activation_code_pending, false);
+        assert.equal(Object.hasOwn(listed, "activation_code_hash"), false);
+      } finally {
+        owner.stop();
+      }
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("temporary license override grants pending installations until expiry but never revoked installs", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "eclipse-license-override-"));
   const pair = crypto.generateKeyPairSync("ed25519");
