@@ -234,6 +234,15 @@ module.exports = function startDashboardApi(port, getStatus, controls = {}) {
         return send(res, 400, { ok: false, error: error.message || "Could not change temporary license override." });
       }
     }
+    if (req.method === "POST" && url.pathname === "/api/dashboard/security/installations") {
+      try {
+        const body = await readJson(req, 32 * 1024);
+        const result = await licenseGuard.createInstallation(body);
+        return send(res, 201, { ok: true, ...result });
+      } catch (error) {
+        return send(res, 400, { ok: false, error: error.message || "Could not register installation." });
+      }
+    }
     if (req.method === "GET" && url.pathname === "/api/dashboard/security/installations") {
       try { return send(res, 200, { ok: true, installations: await licenseGuard.listInstallations() }); }
       catch (error) { return send(res, 503, { ok: false, error: error.message || "Installation registry unavailable." }); }
