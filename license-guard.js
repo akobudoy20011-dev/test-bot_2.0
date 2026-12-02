@@ -212,6 +212,29 @@ function createLicenseGuard(options = {}) {
       if (body.fork_repository) entry.reported_fork = String(body.fork_repository).slice(0, 200);
       if (body.version) entry.version = String(body.version).slice(0, 40);
     }
+
+    // A pre-registered installation can activate once with its owner-issued code.
+    // Only the SHA-256 digest is stored in Neon; the plaintext code is never persisted.
+    if (entry.status === "pending" && entry.activation_code_hash && body.activation_code) {
+      const suppliedHash = crypto.createHash("sha256").update(String(body.activation_code).trim()).digest("hex");
+      const expectedHash = String(entry.activation_code_hash);
+      const matches = /^[a-f0-9]{64}$/i.test(expectedHash) && safeEqual(suppliedHash, expectedHash);
+      const codeExpiry = Date.parse(entry.activation_code_expires_at || "");
+      if (matches && Number.isFinite(codeExpiry) && codeExpiry > now()) {
+        const limit = Number(registry.settings && registry.settings.max_approved_installations || 0);
+        const approvedCount = Object.values(registry.installations).filter(item =>
+          item && item.status === "approved" && item.installation_id !== getInstallationId()
+        ).length;
+        if (limit > 0 && approvedCount >= limit) {
+          return { status: "pending", installation_id: id, error: "Installation limit reached. Ask the owner to increase the limit or revoke another installation." };
+        }
+        entry.status = "approved";
+        entry.activated_at = new Date(now()).toISOString();
+        delete entry.activation_code_hash;
+        delete entry.activation_code_expires_at;
+        record(registry, "installation-activated-by-code", { installation_id: id, app });
+      }
+    }
     await store.writeRegistry(registry);
 
     if (entry.status === "pending" && temporaryOverride.active) return { status: "approved", temporary_override: true, installation_id: id, token: issueLease(id, "approved", app, temporaryOverride.expires_at) };
@@ -364,9 +387,47 @@ function createLicenseGuard(options = {}) {
     if (timer.unref) timer.unref();
   }
 
+  async function createInstallation(input = {}) {
+    return serializeMutation(async () => {
+      if (!ownerMode) throw new Error("Installation registration is available only on the license owner service.");
+      const app = String(input.app || DEFAULT_APP_ID).trim().slice(0, 80);
+      if (!ALLOWED_APPS.has(app)) throw new Error("This application is not enabled on the ECLIPSE license authority.");
+      const id = String(input.installation_id || crypto.randomUUID()).trim();
+      if (!/^[a-f0-9-]{32,64}$/i.test(id)) throw new Error("Installation ID must be a UUID or 32-64 character hexadecimal/hyphen ID.");
+      const label = String(input.label || "").trim().slice(0, 100);
+      const repository = String(input.repository || "").trim().slice(0, 200);
+      const registry = await store.readRegistry();
+      if (registry.installations[id]) throw new Error("This installation ID is already registered.");
+      const activationCode = crypto.randomBytes(18).toString("base64url");
+      const entry = {
+        installation_id: id,
+        app,
+        repository: repository || (app === "mess-bot" ? "akobudoy20011-dev/mess-bot" : UPSTREAM_REPOSITORY),
+        reported_fork: repository,
+        label,
+        status: "pending",
+        activation_code_hash: crypto.createHash("sha256").update(activationCode).digest("hex"),
+        activation_code_expires_at: new Date(now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+        first_seen_at: new Date(now()).toISOString(),
+        last_seen_at: new Date(now()).toISOString(),
+        registered_by_owner_at: new Date(now()).toISOString()
+      };
+      registry.installations[id] = entry;
+      record(registry, "installation-pre-registered", { installation_id: id, app, label, repository: entry.repository });
+      await store.writeRegistry(registry);
+      const { activation_code_hash, ...publicEntry } = entry;
+      return { installation: { ...publicEntry, activation_code_pending: true }, activation_code: activationCode };
+    });
+  }
+
   async function listInstallations() {
     if (!ownerMode) throw new Error("Installation management is available only on the license owner service.");
-    return Object.values((await store.readRegistry()).installations).sort((a, b) => String(b.last_seen_at).localeCompare(String(a.last_seen_at)));
+    return Object.values((await store.readRegistry()).installations)
+      .map(entry => {
+        const { activation_code_hash, ...safeEntry } = entry;
+        return { ...safeEntry, activation_code_pending: Boolean(activation_code_hash) };
+      })
+      .sort((a, b) => String(b.last_seen_at).localeCompare(String(a.last_seen_at)));
   }
 
   async function getLicenseSettings() {
@@ -409,6 +470,8 @@ function createLicenseGuard(options = {}) {
         }
       }
       entry.status = status;
+      delete entry.activation_code_hash;
+      delete entry.activation_code_expires_at;
       entry.updated_at = new Date(now()).toISOString();
       record(registry, "installation-" + status, { installation_id: id });
       await store.writeRegistry(registry);
@@ -478,6 +541,7 @@ function createLicenseGuard(options = {}) {
     verifyIncomingInstallation,
     dashboardAuthorized,
     listInstallations,
+    createInstallation,
     updateInstallation,
     getLicenseSettings,
     updateLicenseSettings,
