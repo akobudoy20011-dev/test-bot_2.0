@@ -766,7 +766,7 @@ main.wrap>.grid{flex:1 1 auto;min-height:0;height:auto;display:block!important;o
     try{
       await request("/api/dashboard/session");
       $("dashboardAccessMessage").textContent="Dashboard controls unlocked. Session and group management are ready.";
-      await Promise.allSettled([loadSettings(),refreshSession(),refreshGroups(),loadEvents(),loadCountdownReceiptSettings()]);
+      await Promise.allSettled([loadSettings(),refreshSession(),refreshGroups(),loadEvents(),loadCountdownReceiptSettings(),loadLicenseInstallations()]);
       await raidRefreshStatus();
     }catch(error){$("dashboardAccessMessage").textContent="Access denied: "+error.message+" Check that the key matches the Test Bot Render environment."}
     finally{$("unlockDashboard").disabled=false;}
