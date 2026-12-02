@@ -279,7 +279,8 @@ function createLicenseGuard(options = {}) {
           installation_id: id,
           repository: process.env.ECLIPSE_FORK_REPOSITORY || process.env.GITHUB_REPOSITORY || UPSTREAM_REPOSITORY,
           fork_repository: process.env.ECLIPSE_FORK_REPOSITORY || process.env.GITHUB_REPOSITORY || "",
-          version: process.env.npm_package_version || "unknown"
+          version: process.env.npm_package_version || "unknown",
+          activation_code: String(process.env.ECLIPSE_ACTIVATION_CODE || "").trim()
         }),
         signal: AbortSignal.timeout(LICENSE_REQUEST_TIMEOUT_MS)
       });
