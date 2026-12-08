@@ -7,7 +7,7 @@ const { Pool } = require("pg");
 
 const truthy = value => /^(1|true|yes|on)$/i.test(String(value || ""));
 
-function createLicenseStore() {
+function createLicenseStore(options = {}) {
   const dataDir = path.resolve(process.env.ECLIPSE_SECURITY_DATA_DIR || path.join(process.cwd(), ".eclipse-security"));
   const identityPath = path.resolve(process.env.ECLIPSE_INSTALLATION_ID_FILE || path.join(dataDir, "installation-id"));
   const registryPath = path.resolve(process.env.ECLIPSE_LICENSE_REGISTRY_PATH || path.join(dataDir, "registry.json"));
@@ -16,6 +16,8 @@ function createLicenseStore() {
   const allowFileStore = truthy(process.env.ECLIPSE_LICENSE_ALLOW_FILE_STORE);
   const configuredInstallationId = String(process.env.ECLIPSE_INSTALLATION_ID || "").trim();
   let pool = null;
+  let registrySnapshot = null;
+  const PoolClass = options.Pool || Pool;
   let ownerInstallationId = "";
   let mode = "client";
   let initialized = false;
@@ -28,7 +30,7 @@ function createLicenseStore() {
     mode = ownerMode ? "owner" : "client";
     if (!ownerMode || initialized) return;
     if (databaseUrl) {
-      if (!pool) pool = new Pool({
+      if (!pool) pool = new PoolClass({
         connectionString: databaseUrl,
         max: 3,
         idleTimeoutMillis: 30_000,
@@ -118,7 +120,7 @@ function createLicenseStore() {
       ]);
       const mapped = {};
       for (const row of installations.rows) mapped[row.installation_id] = row.data;
-      return {
+      const registry = {
         installations: mapped,
         events: events.rows.map(row => ({
           id: row.event_id,
@@ -128,6 +130,11 @@ function createLicenseStore() {
         })),
         settings: settings.rows[0] ? JSON.parse(settings.rows[0].value) : { max_approved_installations: 0 }
       };
+      // Keep a per-process snapshot so verification heartbeats only persist
+      // fields that actually changed. The previous implementation replayed
+      // every installation and up to 500 historical events on every verify.
+      registrySnapshot = JSON.parse(JSON.stringify(registry));
+      return registry;
     }
     ensureDir();
     try {
@@ -145,29 +152,48 @@ function createLicenseStore() {
 
   async function writeRegistry(registry) {
     if (pool) {
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        for (const [id, entry] of Object.entries(registry.installations || {})) {
-          await client.query(
-            "INSERT INTO eclipse_license_installations (installation_id, data) VALUES ($1, $2::jsonb) ON CONFLICT (installation_id) DO UPDATE SET data = EXCLUDED.data",
-            [id, JSON.stringify(entry)]
-          );
-        }
-        if (registry.settings) {
-          await client.query(
-            "INSERT INTO eclipse_license_meta (key, value) VALUES ('license_settings', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-            [JSON.stringify(registry.settings)]
-          );
-        }
-        for (const event of (registry.events || []).slice(0, 500)) {
+      const previous = registrySnapshot || { installations: {}, events: [], settings: null };
+      const changedInstallations = Object.entries(registry.installations || {})
+        .filter(([id, entry]) => JSON.stringify(entry) !== JSON.stringify(previous.installations?.[id]))
+        .map(([installation_id, data]) => ({ installation_id, data }));
+      const previousEventIds = new Set((previous.events || []).map(event => String(event.id)));
+      const newEvents = (registry.events || []).filter(event => !previousEventIds.has(String(event.id)))
+        .slice(0, 500)
+        .map(event => {
           const details = { ...event };
           delete details.id;
           delete details.at;
           delete details.type;
+          return { event_id: event.id || crypto.randomUUID(), at: event.at, event_type: event.type, details };
+        });
+      const settingsChanged = JSON.stringify(registry.settings || {}) !== JSON.stringify(previous.settings || {});
+      if (!changedInstallations.length && !newEvents.length && !settingsChanged) return;
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        if (changedInstallations.length) {
           await client.query(
-            "INSERT INTO eclipse_license_events (event_id, at, event_type, details) VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT (event_id) DO NOTHING",
-            [event.id || crypto.randomUUID(), event.at, event.type, JSON.stringify(details)]
+            "INSERT INTO eclipse_license_installations (installation_id, data) " +
+            "SELECT x.installation_id, x.data FROM jsonb_to_recordset($1::jsonb) AS x(installation_id text, data jsonb) " +
+            "ON CONFLICT (installation_id) DO UPDATE SET data = EXCLUDED.data",
+            [JSON.stringify(changedInstallations)]
+          );
+        }
+        if (settingsChanged) {
+          await client.query(
+            "INSERT INTO eclipse_license_meta (key, value) VALUES ('license_settings', $1) " +
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            [JSON.stringify(registry.settings)]
+          );
+        }
+        if (newEvents.length) {
+          await client.query(
+            "INSERT INTO eclipse_license_events (event_id, at, event_type, details) " +
+            "SELECT x.event_id, x.at, x.event_type, x.details FROM jsonb_to_recordset($1::jsonb) " +
+            "AS x(event_id text, at timestamptz, event_type text, details jsonb) " +
+            "ON CONFLICT (event_id) DO NOTHING",
+            [JSON.stringify(newEvents)]
           );
         }
         await client.query("COMMIT");
@@ -177,6 +203,7 @@ function createLicenseStore() {
       } finally {
         client.release();
       }
+      registrySnapshot = JSON.parse(JSON.stringify(registry));
       return;
     }
     ensureDir();
